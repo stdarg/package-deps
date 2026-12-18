@@ -1,93 +1,72 @@
 'use strict';
-var packageDeps = require('./index');
-var assert = require('assert');
-var is = require('is2');
-var _ = require('lodash');
+const { describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const packageDeps = require('./index');
+const pkg = require('./package.json');
 
 describe('package-deps findAll', function() {
-    var expected = { dependencies:
-        { async: '0.2.10', debug: '0.7.4', have: '0.2.3', is2: '0.0.12', lodash: '2.4.1' }
-    };
+    it('rejects a non-string argument', function() {
+        assert.throws(() => packageDeps.findAll(42), /pathToPackageJson argument is not str/);
+    });
 
-    it('throws with non-string argument', function() {
-        var deps;
-        try {
-            deps = packageDeps.findAll();
-        } catch(err) {
-            assert.ok(err.message === 'pathToPackageJson argument is not str');
-            return;
+    it('rejects an empty string', function() {
+        assert.throws(() => packageDeps.findAll(''), /pathToPackageJson is an empty str/);
+    });
+
+    for (const input of ['./', './package.json']) {
+        it('finds installed dependencies with ' + input, function() {
+            const deps = packageDeps.findAll(input);
+            assert.equal(deps.packageJson, path.join(__dirname, 'package.json'));
+            assert.deepEqual(deps.dependencies, pkg.dependencies);
+            for (const name of Object.keys(pkg.dependencies)) {
+                assert.equal(deps[name].packageJson,
+                    path.join(__dirname, 'node_modules', name, 'package.json'));
+            }
+            assert.deepEqual(deps.debug.dependencies, require('debug/package.json').dependencies);
+            assert.deepEqual(deps.is2.dependencies, require('is2/package.json').dependencies);
+        });
+    }
+
+    it('returns just the root metadata at depth 0', function() {
+        assert.deepEqual(packageDeps.findAll('./package.json', 0), {
+            prime: { name: pkg.name, version: pkg.version, repository: pkg.repository.url },
+            packageJson: path.join(__dirname, 'package.json')
+        });
+    });
+
+    it('stops at direct dependencies at depth 1', function() {
+        const deps = packageDeps.findAll('./package.json', 1);
+        assert.deepEqual(deps.dependencies, pkg.dependencies);
+        for (const name of Object.keys(pkg.dependencies)) {
+            assert.deepEqual(deps[name], {
+                packageJson: path.join(__dirname, 'node_modules', name, 'package.json')
+            });
         }
-        throw new Error('findAll unexpectedly worked.');
     });
 
-    it('throws with an empty string argument', function() {
-        var deps;
+    it('stops at depth 2 or follows the full nested tree without a limit', function() {
+        // npm can hoist installed dependencies, so build a known nested tree.
+        const root = fs.mkdtempSync(path.join(os.tmpdir(), 'package-deps-'));
+        const child = path.join(root, 'node_modules', 'child');
+        const grandchild = path.join(child, 'node_modules', 'grandchild');
         try {
-            deps = packageDeps.findAll();
-        } catch(err) {
-            assert.ok(err.message === 'pathToPackageJson argument is not str');
-            return;
+            fs.mkdirSync(grandchild, { recursive: true });
+            fs.writeFileSync(path.join(root, 'package.json'), '{"dependencies":{"child":"1"}}');
+            fs.writeFileSync(path.join(child, 'package.json'), '{"dependencies":{"grandchild":"2"}}');
+            fs.writeFileSync(path.join(grandchild, 'package.json'), '{"dependencies":{"leaf":"3"}}');
+
+            const limited = packageDeps.findAll(root, 2);
+            assert.deepEqual(limited.child.dependencies, { grandchild: '2' });
+            assert.deepEqual(limited.child.grandchild, {
+                packageJson: path.join(grandchild, 'package.json')
+            });
+            const full = packageDeps.findAll(root);
+            assert.deepEqual(full.child.grandchild.dependencies, { leaf: '3' });
+        } finally {
+            fs.rmSync(root, { recursive: true, force: true });
         }
-        throw new Error('findAll unexpectedly worked.');
-    });
-
-    it('finds all the dependencies with "./"', function() {
-        var deps = packageDeps.findAll('./');
-        assert.deepEqual(deps.dependencies, expected.dependencies);
-        assert.ok(is.nonEmptyStr(deps.packageJson));
-        assert.ok(is.nonEmptyObj(deps.async));
-        assert.ok(is.nonEmptyObj(deps.debug));
-        assert.ok(is.nonEmptyObj(deps.have));
-        assert.ok(is.nonEmptyObj(deps.is2));
-        assert.ok(is.nonEmptyObj(deps.lodash));
-    });
-
-    it('finds all the dependencies', function() {
-        var deps = packageDeps.findAll('./package.json');
-        assert.deepEqual(deps.dependencies, expected.dependencies);
-        assert.ok(is.nonEmptyStr(deps.packageJson));
-        assert.ok(is.nonEmptyObj(deps.async));
-        assert.ok(is.nonEmptyObj(deps.debug));
-        assert.ok(is.nonEmptyObj(deps.have));
-        assert.ok(is.nonEmptyObj(deps.is2));
-        assert.ok(is.nonEmptyObj(deps.is2.dependencies));
-        assert.ok(is.nonEmptyStr(deps.is2.dependencies['deep-is']));
-        assert.ok(is.nonEmptyObj(deps.is2['deep-is']));
-    });
-
-    it('finds only top-level dependencies, depth=0', function() {
-        var depth = 0;
-        var deps = packageDeps.findAll('./package.json', depth);
-        assert.ok(is.nonEmptyObj(deps));
-        assert.ok(is.nonEmptyStr(deps.packageJson));
-        assert.ok(Object.keys(deps).length === 1);
-    });
-
-    it('finds only top-level dependencies, depth=1', function() {
-        var depth = 1;
-        var deps = packageDeps.findAll('./package.json', depth);
-        assert.deepEqual(deps.dependencies, expected.dependencies);
-        assert.ok(is.nonEmptyStr(deps.packageJson));
-        assert.ok(is.nonEmptyObj(deps.async));
-        assert.ok(is.nonEmptyObj(deps.debug));
-        assert.ok(is.nonEmptyObj(deps.have));
-        assert.ok(is.nonEmptyObj(deps.is2));
-        assert.ok(_.keys(deps.is2).length === 1);
-        assert.ok(is.nonEmptyObj(deps.lodash));
-    });
-
-    it('finds all dependencies, depth=2', function() {
-        var depth = 2;
-        var deps = packageDeps.findAll('./package.json', depth);
-        assert.deepEqual(deps.dependencies, expected.dependencies);
-        assert.ok(is.nonEmptyStr(deps.packageJson));
-        assert.ok(is.nonEmptyObj(deps.async));
-        assert.ok(is.nonEmptyObj(deps.debug));
-        assert.ok(is.nonEmptyObj(deps.have));
-        assert.ok(is.nonEmptyObj(deps.is2));
-        assert.ok(is.nonEmptyObj(deps.is2.dependencies));
-        assert.ok(is.nonEmptyStr(deps.is2.dependencies['deep-is']));
-        assert.ok(is.nonEmptyObj(deps.is2['deep-is']));
     });
 });
-
